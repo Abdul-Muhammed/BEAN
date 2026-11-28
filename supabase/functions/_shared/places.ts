@@ -23,7 +23,7 @@ export const corsHeaders = {
 };
 
 // Web Mercator tile containing a coordinate. Used as the unit for the Google
-// backfill rate limit: a zoom-13 tile is roughly 3.8 km square in NZ.
+// backfill rate limit: a zoom-13 tile is roughly 4 km square in NZ/Sydney.
 export function tileKey(lat: number, lng: number, zoom = 13): string {
   const n = 2 ** zoom;
   const x = Math.floor(((lng + 180) / 360) * n);
@@ -54,16 +54,16 @@ export function createServiceClient(): SupabaseClient {
 // Reject callers that are not signed-in users. The anon key ships in the app
 // bundle, so without this check anyone on the internet could invoke these
 // functions and burn the Google Places budget. The anon key alone is not a
-// user token, so `getUser()` fails for it.
-export async function requireUser(req: Request): Promise<boolean> {
+// user token, so `getUser()` fails for it. Returns the user id, or null.
+export async function requireUser(req: Request): Promise<string | null> {
   const authHeader = req.headers.get('Authorization');
-  if (!authHeader || !SUPABASE_URL || !SUPABASE_ANON_KEY) return false;
+  if (!authHeader || !SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
   const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     global: { headers: { Authorization: authHeader } },
     auth: { persistSession: false },
   });
   const { data, error } = await client.auth.getUser();
-  return !error && !!data?.user;
+  return !error && data?.user ? data.user.id : null;
 }
 
 // Minimal place shape the client consumes (matches convertPlaceToCafe input).
@@ -88,51 +88,95 @@ export interface DetailsLike {
   types: string[] | null;
   geometry: { location: { lat: number | null; lng: number | null } };
   photos: string[];
+  /** IANA zone the opening hours are in, e.g. 'Australia/Sydney'. */
+  time_zone: string;
 }
 
 function coord(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-// New Zealand bounding box (mainland + main islands). Used as a hard scope so
-// no result outside NZ is ever cached or returned, regardless of what Google
-// hands back. Longitudes that wrap past 180 (e.g. Chatham Islands) are covered
-// by the address fallback below.
-const NZ_BOUNDS = {
-  minLat: -47.5,
-  maxLat: -33.8,
-  minLng: 166.0,
-  maxLng: 179.5,
-};
-
-function looksLikeNzAddress(address: string | null | undefined): boolean {
-  if (!address) return false;
-  return /new zealand|,\s*nz\b|\bnz$/i.test(address.trim());
+// Service regions (public.service_regions) are the hard scope: no result
+// outside an enabled region is ever cached or returned, and Google is only
+// asked about places inside one. Kept in the database so a region can be
+// switched off without a deploy; cached per isolate for a few minutes.
+export interface ServiceRegion {
+  id: string;
+  name: string;
+  min_lat: number;
+  max_lat: number;
+  min_lng: number;
+  max_lng: number;
+  time_zone: string;
+  google_region: string;
 }
 
-// Returns true when a place is within New Zealand. Prefers geometry (most
-// reliable); falls back to the formatted address text when coordinates are
-// missing.
-export function isNzPlace(place: {
-  geometry?: { location?: { lat?: number | null; lng?: number | null } } | null;
-  latitude?: number | null;
-  longitude?: number | null;
-  formatted_address?: string | null;
-  vicinity?: string | null;
-}): boolean {
+const REGION_CACHE_MS = 5 * 60 * 1000;
+// Used only if the table can't be read, so an outage degrades to the
+// original NZ-only behaviour rather than serving (and paying for) everywhere.
+const FALLBACK_REGIONS: ServiceRegion[] = [
+  {
+    id: 'nz',
+    name: 'New Zealand',
+    min_lat: -47.5,
+    max_lat: -33.8,
+    min_lng: 166.0,
+    max_lng: 179.5,
+    time_zone: 'Pacific/Auckland',
+    google_region: 'nz',
+  },
+];
+let regionCache: { at: number; regions: ServiceRegion[] } | null = null;
+
+export async function loadRegions(supabase: SupabaseClient): Promise<ServiceRegion[]> {
+  if (regionCache && Date.now() - regionCache.at < REGION_CACHE_MS) return regionCache.regions;
+  const { data, error } = await supabase
+    .from('service_regions')
+    .select('id, name, min_lat, max_lat, min_lng, max_lng, time_zone, google_region')
+    .eq('enabled', true);
+  if (error || !Array.isArray(data) || data.length === 0) {
+    if (error) console.warn('service_regions lookup failed:', error.message);
+    return regionCache?.regions ?? FALLBACK_REGIONS;
+  }
+  regionCache = { at: Date.now(), regions: data as ServiceRegion[] };
+  return regionCache.regions;
+}
+
+/** The enabled region containing a coordinate, or null. Smallest box wins. */
+export function regionForCoords(
+  lat: number | null,
+  lng: number | null,
+  regions: ServiceRegion[]
+): ServiceRegion | null {
+  if (lat === null || lng === null) return null;
+  let best: ServiceRegion | null = null;
+  let bestArea = Infinity;
+  for (const r of regions) {
+    if (lat >= r.min_lat && lat <= r.max_lat && lng >= r.min_lng && lng <= r.max_lng) {
+      const area = (r.max_lat - r.min_lat) * (r.max_lng - r.min_lng);
+      if (area < bestArea) {
+        best = r;
+        bestArea = area;
+      }
+    }
+  }
+  return best;
+}
+
+// True when a place lies inside an enabled service region. Places without
+// coordinates are dropped: an address alone can't say which side of a
+// region boundary they are on.
+export function isServedPlace(
+  place: {
+    geometry?: { location?: { lat?: number | null; lng?: number | null } } | null;
+    latitude?: number | null;
+    longitude?: number | null;
+  },
+  regions: ServiceRegion[]
+): boolean {
   const lat = coord(place?.geometry?.location?.lat ?? place?.latitude);
   const lng = coord(place?.geometry?.location?.lng ?? place?.longitude);
-
-  if (lat !== null && lng !== null) {
-    return (
-      lat >= NZ_BOUNDS.minLat &&
-      lat <= NZ_BOUNDS.maxLat &&
-      lng >= NZ_BOUNDS.minLng &&
-      lng <= NZ_BOUNDS.maxLng
-    );
-  }
-
-  return looksLikeNzAddress(place?.formatted_address ?? place?.vicinity ?? null);
+  return regionForCoords(lat, lng, regions) !== null;
 }
 
 // Download a single Google Place Photo once and store it in Supabase Storage,

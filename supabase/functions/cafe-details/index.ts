@@ -6,12 +6,15 @@ import {
   DetailsLike,
   GOOGLE_PLACES_API_KEY,
   jsonResponse,
+  loadRegions,
+  regionForCoords,
   requireUser,
 } from '../_shared/places.ts';
 
 const DETAILS_TTL_DAYS = 30;
 const MAX_DETAIL_PHOTOS = 3;
 const PHOTO_WIDTH = 1200;
+const DEFAULT_TIME_ZONE = 'Pacific/Auckland';
 
 interface DetailsRequest {
   placeId: string;
@@ -125,6 +128,7 @@ serve(async (req) => {
         types: Array.isArray(row.types) ? row.types : null,
         geometry: { location: { lat: num(row.latitude), lng: num(row.longitude) } },
         photos,
+        time_zone: row.time_zone ?? DEFAULT_TIME_ZONE,
       };
       return jsonResponse({ result, cache: 'hit' });
     }
@@ -187,6 +191,9 @@ serve(async (req) => {
       types: Array.isArray(details.types) ? details.types : null,
       geometry: { location: { lat, lng } },
       photos,
+      // The row's zone is set by trigger; work it out the same way here.
+      time_zone:
+        regionForCoords(lat, lng, await loadRegions(supabase))?.time_zone ?? DEFAULT_TIME_ZONE,
     };
 
     return jsonResponse({ result, cache: 'miss' });

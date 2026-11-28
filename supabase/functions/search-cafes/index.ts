@@ -5,7 +5,10 @@ import {
   createServiceClient,
   GOOGLE_PLACES_API_KEY,
   googlePlaceToPlaceLike,
-  isNzPlace,
+  isServedPlace,
+  loadRegions,
+  regionForCoords,
+  ServiceRegion,
   jsonResponse,
   PlaceLike,
   requireUser,
@@ -22,9 +25,26 @@ const MIN_DB_RESULTS = 1;
 // `nearby-cafes` behavior so search results show real photos without an
 // unbounded number of Google Photo calls per query.
 const MAX_THUMBNAILS = 8;
+// Google-backed searches one user may trigger per day (UTC). Text Search is
+// the one Google call not bounded by area, so it is bounded per user instead.
+const DAILY_GOOGLE_SEARCHES_PER_USER = 20;
+// Shorter queries are answered from the database only: partial words are
+// the bulk of distinct query strings and each would be a billed call.
+const MIN_GOOGLE_QUERY_LENGTH = 3;
+// Bias Google toward results around the searcher.
+const LOCATION_BIAS_RADIUS_METERS = 30000;
 
 interface SearchRequest {
   query: string;
+  lat: number | null;
+  lng: number | null;
+}
+
+function finiteOrNull(value: unknown, min: number, max: number): number | null {
+  const n = typeof value === 'number' ? value : Number(value);
+  return value !== null && value !== undefined && Number.isFinite(n) && n >= min && n <= max
+    ? n
+    : null;
 }
 
 function parseRequest(input: Partial<SearchRequest>): SearchRequest {
@@ -32,7 +52,9 @@ function parseRequest(input: Partial<SearchRequest>): SearchRequest {
   if (query.length < 2) {
     throw new Error('query must be at least 2 characters');
   }
-  return { query };
+  const lat = finiteOrNull(input.lat, -90, 90);
+  const lng = finiteOrNull(input.lng, -180, 180);
+  return { query, lat: lng === null ? null : lat, lng: lat === null ? null : lng };
 }
 
 function normalizeKey(query: string): string {
@@ -44,14 +66,22 @@ function escapeLike(value: string): string {
   return value.replace(/[%,]/g, ' ').trim();
 }
 
-async function fetchGoogleTextSearch(query: string): Promise<Record<string, any>[]> {
+async function fetchGoogleTextSearch(
+  query: string,
+  region: ServiceRegion,
+  bias: { lat: number; lng: number } | null
+): Promise<Record<string, any>[]> {
   if (!GOOGLE_PLACES_API_KEY) {
     throw new Error('Missing GOOGLE_PLACES_API_KEY function secret');
   }
   const res = await fetch(
     `https://maps.googleapis.com/maps/api/place/textsearch/json?query=${encodeURIComponent(
-      query + ' cafe coffee New Zealand'
-    )}&region=nz&key=${GOOGLE_PLACES_API_KEY}`
+      // Without the searcher's location, name the region instead (the old
+      // "... New Zealand" behaviour).
+      `${query} cafe coffee${bias ? '' : ` ${region.name}`}`
+    )}&region=${region.google_region}` +
+      (bias ? `&location=${bias.lat},${bias.lng}&radius=${LOCATION_BIAS_RADIUS_METERS}` : '') +
+      `&key=${GOOGLE_PLACES_API_KEY}`
   );
   const data = await res.json();
 
@@ -76,14 +106,24 @@ serve(async (req) => {
   if (req.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed' }, 405);
   }
-  if (!(await requireUser(req))) {
+  const userId = await requireUser(req);
+  if (!userId) {
     return jsonResponse({ error: 'Unauthorized', results: [] }, 401);
   }
 
   try {
-    const { query } = parseRequest(await req.json());
-    const queryKey = normalizeKey(query);
+    const { query, lat, lng } = parseRequest(await req.json());
     const supabase = createServiceClient();
+    const regions = await loadRegions(supabase);
+    const served = (place: Record<string, any>) => isServedPlace(place, regions);
+
+    // The searcher's region decides the Google bias and keys the cache, so
+    // "single o" in Sydney and in Auckland are separate entries. No (or an
+    // out-of-region) location searches the first region, i.e. NZ, as before.
+    const searcherRegion = regionForCoords(lat, lng, regions);
+    const region = searcherRegion ?? regions.find((r) => r.id === 'nz') ?? regions[0];
+    const bias = searcherRegion && lat !== null && lng !== null ? { lat, lng } : null;
+    const queryKey = `${region.id}:${normalizeKey(query)}`;
 
     // 1. Text-search cache: a previously-resolved query maps to place_ids.
     const { data: cacheRow } = await supabase
@@ -103,7 +143,7 @@ serve(async (req) => {
         .map((id) => byId.get(id))
         .filter(Boolean)
         .map((row) => cafeRowToPlaceLike(row as Record<string, any>))
-        .filter((place) => isNzPlace(place));
+        .filter(served);
       if (ordered.length > 0) {
         return jsonResponse({ results: ordered, cache: 'hit' });
       }
@@ -120,20 +160,34 @@ serve(async (req) => {
       if (dbError) {
         console.warn('cafes text search failed:', dbError.message);
       }
-      const nzDbRows = Array.isArray(dbRows)
-        ? dbRows.filter((row: Record<string, any>) => isNzPlace(row))
-        : [];
-      if (nzDbRows.length >= MIN_DB_RESULTS) {
-        const results = nzDbRows.map((row: Record<string, any>) => cafeRowToPlaceLike(row));
+      const servedDbRows = Array.isArray(dbRows) ? dbRows.filter(served) : [];
+      if (servedDbRows.length >= MIN_DB_RESULTS) {
+        const results = servedDbRows.map((row: Record<string, any>) => cafeRowToPlaceLike(row));
         await writeSearchCache(supabase, queryKey, results.map((r) => r.place_id));
         return jsonResponse({ results, cache: 'db' });
       }
     }
 
-    // 3. Cache miss: Google Text Search, persist, return.
-    const googleResults = (await fetchGoogleTextSearch(query)).filter((place) =>
-      isNzPlace(place)
-    );
+    // 3. Cache miss: Google Text Search, persist, return. Guarded by a
+    //    minimum length and a per-user daily cap; over either, the caller
+    //    just gets the (empty) database answer.
+    if (normalizeKey(query).length < MIN_GOOGLE_QUERY_LENGTH) {
+      return jsonResponse({ results: [], cache: 'too_short' });
+    }
+    const { data: allowed, error: usageError } = await supabase.rpc('bump_google_usage', {
+      p_user: userId,
+      p_limit: DAILY_GOOGLE_SEARCHES_PER_USER,
+    });
+    if (usageError) {
+      // Fail closed, like the nearby tile log.
+      console.warn('bump_google_usage failed:', usageError.message);
+      return jsonResponse({ results: [], cache: 'rate_limited' });
+    }
+    if (allowed !== true) {
+      return jsonResponse({ results: [], cache: 'rate_limited' });
+    }
+
+    const googleResults = (await fetchGoogleTextSearch(query, region, bias)).filter(served);
     const topResults = googleResults.slice(0, RESULT_LIMIT);
     // One batched upsert. Thumbnails for the first few results download after
     // the response is sent; beyond the cap they are cached lazily by

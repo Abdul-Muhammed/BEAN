@@ -34,7 +34,7 @@ import FiltersBottomSheet, {
 import CafeMap, { type CafeMapHandle } from '../../components/discover/CafeMap';
 import DiscoverSheet, { type DiscoverSheetHandle } from '../../components/discover/DiscoverSheet';
 import LocationGateOverlay from '../../components/discover/LocationGateOverlay';
-import { AUCKLAND_CBD, useLocation } from '../../hooks/useLocation';
+import { defaultCityCoords, useLocation } from '../../hooks/useLocation';
 import { useCafeCardActions } from '../../hooks/useCafeCardActions';
 import { distanceLabelFor } from '../../lib/geo';
 import { useViewportCafes, type ViewportRegion } from '../../hooks/useViewportCafes';
@@ -104,7 +104,7 @@ export default function DiscoverScreen() {
   const { status, coords, isFallback, canAskAgain, requestPermission } = useLocation();
   const [isRequestingLocation, setIsRequestingLocation] = useState(false);
 
-  const initialRegion = useMemo(() => regionAround(coords ?? AUCKLAND_CBD), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const initialRegion = useMemo(() => regionAround(coords ?? defaultCityCoords()), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The region the map last settled on. Starts at the initial region so the
   // first fetch doesn't wait for the map to report.

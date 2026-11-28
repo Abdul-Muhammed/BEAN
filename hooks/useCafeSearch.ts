@@ -51,9 +51,10 @@ export function useCafeSearch(
 
   // Only runs for queries the database could not answer.
   const googleQuery = useQuery({
-    queryKey: ['cafe-search-google', term.toLowerCase()],
+    queryKey: ['cafe-search-google', term.toLowerCase(), lat, lng],
     enabled: dbEmpty,
-    queryFn: () => searchCafesByText(term),
+    queryFn: () =>
+      searchCafesByText(term, lat !== null && lng !== null ? { latitude: lat, longitude: lng } : null),
     staleTime: 60 * 60 * 1000,
   });
 

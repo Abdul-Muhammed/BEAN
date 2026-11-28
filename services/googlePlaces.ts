@@ -28,43 +28,42 @@ export interface PlaceDetails {
   thumbnail_url?: string | null;
 }
 
-const NZ_BOUNDS = {
-  minLat: -47.5,
-  maxLat: -33.8,
-  minLng: 166.0,
-  maxLng: 179.5,
-};
+// Country-level boxes for the places the app can ever serve (New Zealand,
+// Australia). The server's service_regions table decides which areas are
+// actually live (e.g. Greater Sydney) and can switch them off without a
+// release, so this is only a coarse safety net against stale caches.
+const SERVED_COUNTRY_BOUNDS = [
+  { minLat: -47.5, maxLat: -33.8, minLng: 166.0, maxLng: 179.5 }, // NZ
+  { minLat: -44.0, maxLat: -10.0, minLng: 112.0, maxLng: 154.0 }, // AU
+];
 
-function looksLikeNzAddress(address?: string | null): boolean {
+function looksLikeServedAddress(address?: string | null): boolean {
   if (!address) return false;
-  return /new zealand|,\s*nz\b|\bnz$/i.test(address.trim());
+  return /new zealand|,\s*nz\b|\bnz$|australia|\bnsw\b/i.test(address.trim());
 }
 
-function nzCoordinates(lat: unknown, lng: unknown): boolean | null {
+function servedCoordinates(lat: unknown, lng: unknown): boolean | null {
   if (typeof lat !== 'number' || typeof lng !== 'number') return null;
-  return (
-    lat >= NZ_BOUNDS.minLat &&
-    lat <= NZ_BOUNDS.maxLat &&
-    lng >= NZ_BOUNDS.minLng &&
-    lng <= NZ_BOUNDS.maxLng
+  return SERVED_COUNTRY_BOUNDS.some(
+    (b) => lat >= b.minLat && lat <= b.maxLat && lng >= b.minLng && lng <= b.maxLng
   );
 }
 
-// Client-side safety net: never render places outside NZ, even if a deployed
-// Edge Function or an old cache returns stale overseas data.
-export function isNzPlace(place: any): boolean {
+// Client-side safety net: never render places outside the served countries,
+// even if a deployed Edge Function or an old cache returns stale overseas data.
+export function isServedPlace(place: any): boolean {
   const lat = place?.geometry?.location?.lat ?? place?.latitude;
   const lng = place?.geometry?.location?.lng ?? place?.longitude;
-  const inBounds = nzCoordinates(lat, lng);
+  const inBounds = servedCoordinates(lat, lng);
   if (inBounds !== null) return inBounds;
 
-  return looksLikeNzAddress(
+  return looksLikeServedAddress(
     place?.formatted_address ?? place?.vicinity ?? place?.location ?? null
   );
 }
 
-export function isNzCafe(cafe: any): boolean {
-  return isNzPlace(cafe);
+export function isServedCafe(cafe: any): boolean {
+  return isServedPlace(cafe);
 }
 
 // Search cafes around an explicit coordinate through the Supabase Edge
@@ -84,7 +83,7 @@ export async function searchCafesNearbyByCoords(
       console.warn('Nearby cafes function error:', error.message);
       return [];
     }
-    return Array.isArray(data?.results) ? data.results.filter(isNzPlace) : [];
+    return Array.isArray(data?.results) ? data.results.filter(isServedPlace) : [];
   } catch (error) {
     console.error('Error invoking nearby cafes function:', error);
     return [];
@@ -93,19 +92,25 @@ export async function searchCafesNearbyByCoords(
 
 
 // Search for cafes by text query through the Edge Function (DB-first, Google on
-// miss).
-export async function searchCafesByText(query: string): Promise<PlaceDetails[]> {
+// miss). `near` (map centre or GPS) picks the region and biases Google toward
+// it, so the same name resolves to the Sydney cafe in Sydney.
+export async function searchCafesByText(
+  query: string,
+  near?: { latitude: number; longitude: number } | null
+): Promise<PlaceDetails[]> {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
   try {
     const { data, error } = await supabase.functions.invoke('search-cafes', {
-      body: { query: trimmed },
+      body: near
+        ? { query: trimmed, lat: near.latitude, lng: near.longitude }
+        : { query: trimmed },
     });
     if (error) {
       console.warn('Search cafes function error:', error.message);
       return [];
     }
-    return Array.isArray(data?.results) ? data.results.filter(isNzPlace) : [];
+    return Array.isArray(data?.results) ? data.results.filter(isServedPlace) : [];
   } catch (error) {
     console.error('Error searching cafes by text:', error);
     return [];
@@ -133,14 +138,15 @@ export async function getPlaceDetails(placeId: string): Promise<any | null> {
 }
 
 // Parse opening hours from a Google Places opening_hours object. Open/closed is
-// worked out in New Zealand time and handles split days, overnight hours and
-// 24/7 cafes (see lib/openingHours.ts, which mirrors public.cafe_open_now).
-export function parseOpeningHours(openingHours: any): CafeHours | null {
+// worked out in the cafe's own time zone and handles split days, overnight
+// hours and 24/7 cafes (see lib/openingHours.ts, which mirrors
+// public.cafe_open_now).
+export function parseOpeningHours(openingHours: any, timeZone?: string | null): CafeHours | null {
   const periods = openingHours?.periods;
-  const openNow = isOpenNow(periods);
+  const openNow = isOpenNow(periods, new Date(), timeZone);
   if (openNow === null) return null;
 
-  const today = todayHoursLabel(periods);
+  const today = todayHoursLabel(periods, new Date(), timeZone);
   return {
     openNow,
     currentHours: `${openNow ? 'Open Now' : 'Closed'}${today ? ` ${today}` : ''}`,
@@ -193,7 +199,7 @@ export async function enrichCafeWithDetails(placeId: string): Promise<any | null
   if (!placeDetails) {
     return null;
   }
-  if (!isNzPlace(placeDetails)) {
+  if (!isServedPlace(placeDetails)) {
     return null;
   }
 
@@ -203,7 +209,7 @@ export async function enrichCafeWithDetails(placeId: string): Promise<any | null
     : [];
 
   const hours = placeDetails.opening_hours
-    ? parseOpeningHours(placeDetails.opening_hours)
+    ? parseOpeningHours(placeDetails.opening_hours, placeDetails.time_zone)
     : null;
 
   const geoLat = placeDetails?.geometry?.location?.lat;

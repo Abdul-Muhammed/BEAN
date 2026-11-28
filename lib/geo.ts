@@ -31,13 +31,18 @@ export function formatDistance(meters: number): string {
 export function extractLocation(address: string): string {
   if (!address) return '';
   const parts = address.split(',');
+  const australian = /australia\s*$/i.test(address.trim());
   if (parts.length > 1) {
-    const suburb = parts[parts.length - 2]?.trim();
-    if (suburb && !suburb.includes('Auckland')) {
+    // Australian addresses end "Surry Hills NSW 2010, Australia": drop the
+    // state and postcode so the label is just the suburb.
+    const suburb = parts[parts.length - 2]
+      ?.trim()
+      .replace(/\s+(NSW|VIC|QLD|ACT|SA|WA|TAS|NT)(\s+\d{4})?$/i, '');
+    if (suburb && (australian || !suburb.includes('Auckland'))) {
       return suburb;
     }
   }
-  return 'Auckland';
+  return australian ? 'Sydney' : 'Auckland';
 }
 
 // Distance label from the user to a cafe, or undefined when either point is
