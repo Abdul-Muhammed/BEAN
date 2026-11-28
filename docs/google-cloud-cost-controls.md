@@ -21,21 +21,33 @@ hard stop.
 ## 2. Cap each API's daily quota (the hard stop)
 
 APIs & Services -> for each API below -> Quotas & System Limits -> set
-"Requests per day" to a safe ceiling. Pick numbers that comfortably cover real
-testing but block abuse. Suggested starting caps for a 3-10 tester app:
+"Requests per day" to a safe ceiling.
+
+With NZ + Sydney open and the budget still at NZD 15/month, size each cap so
+that **30 x the daily cap stays under that SKU's monthly free usage** (shown on
+the API's Billing/Pricing page in the console). Then a month of every cap being
+hit still costs ~nothing, and the budget alert is only a backstop.
 
 | API | Suggested requests/day cap |
 | --- | --- |
-| Places API - Text Search | 500 |
-| Places API - Nearby Search | 500 |
-| Places API - Place Details | 500 |
-| Places API - Place Photos | 1000 |
-| Geocoding API | 200 |
+| Places API - Text Search | 150 |
+| Places API - Nearby Search | 150 (raise temporarily on seeding days) |
+| Places API - Place Details | 150 |
+| Places API - Place Photos | 300 |
+| Geocoding API | 100 |
 | Maps SDK for Android (map loads) | 2000 |
 
-With the new architecture these numbers should rarely be approached, because most
-reads now come from Supabase, not Google. Raise them later if you ever hit a cap
-legitimately.
+When a cap is hit, Google returns OVER_QUERY_LIMIT and the edge functions fall
+back to whatever the database already holds, so the app degrades to DB-only
+results for the rest of the day rather than failing.
+
+Code-side limits that sit under these caps:
+
+- `nearby-cafes`: Google is asked about a ~4 km map tile at most once per 30
+  days for all users combined (`places_backfill_log`), and only inside an
+  **enabled** `service_regions` row.
+- `search-cafes`: queries under 3 characters never reach Google, and each user
+  gets 20 Google-backed searches per day (`bump_google_usage`).
 
 ## 3. Restrict the API key
 
@@ -72,3 +84,29 @@ no Places-capable key is ever shipped in the bundle again.
 - Billing -> Reports: filter by SKU to confirm which API (if any) still costs
   money. If Maps SDK for Android is the only remaining material cost, consider
   the deferred Mapbox-on-Android option.
+
+## 7. Opening a new region (e.g. Sydney)
+
+Regions live in `public.service_regions`. A disabled region costs nothing:
+the edge functions never call Google for it, and its cafes are filtered out.
+
+1. Apply the migrations and deploy `nearby-cafes`, `search-cafes` and
+   `cafe-details`.
+2. Confirm the quota caps above are in place (Cloud Console -> Quotas).
+3. Dry run the seed to see the request count and estimate:
+   `node scripts/seed-region.mjs --region syd --dry-run`
+   (needs `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the environment).
+4. Seed in batches that fit the Nearby daily cap, densest suburbs first, e.g.
+   `node scripts/seed-region.mjs --region syd --max-calls 140 --pages 1`
+   once a day until it reports 0 tiles left. It is resumable: finished tiles
+   are skipped. Add `GOOGLE_PLACES_API_KEY` for real runs.
+   Greater Sydney is ~480 tiles / ~570 search points, so ~570-1150 requests
+   in total depending on `--pages`.
+5. Don't bulk-run `backfill-cafe-hours` for the new region on this budget
+   (one Details call per cafe). Hours fill in when a cafe is opened; Open Now
+   keeps cafes with unknown hours.
+6. Switch it on:
+   `update public.service_regions set enabled = true where id = 'syd';`
+   The edge functions pick it up within ~5 minutes.
+7. Kill switch if spend looks wrong: set `enabled = false` again. No app
+   release needed.

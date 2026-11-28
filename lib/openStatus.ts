@@ -3,7 +3,7 @@ import { supabase } from './supabase';
 /**
  * Live open/closed for a set of cafes, from the cafe_open_status RPC.
  *
- * Worked out on the server in New Zealand time from the stored weekly hours,
+ * Worked out on the server in each cafe's time zone from the stored weekly hours,
  * so it is current even when the cafes themselves came from a cached list.
  * Cafes we have no hours for are absent from the map, or map to null. Returns
  * an empty map on failure: the Open Now filter then keeps every cafe, which is

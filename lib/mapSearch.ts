@@ -1,7 +1,7 @@
 import { supabase } from './supabase';
 import type { Cafe } from '../data/mockData';
 import type { CafeAttribute } from './cafeAttributes';
-import { DEFAULT_CAFE_IMAGE, isNzPlace } from '../services/googlePlaces';
+import { DEFAULT_CAFE_IMAGE, isServedPlace } from '../services/googlePlaces';
 
 /**
  * Client side of the cafes_in_bbox / search_cafes RPCs.
@@ -20,7 +20,7 @@ export interface MapPin {
   latitude: number;
   longitude: number;
   rating: number | null;
-  /** Open right now (NZ time); null when hours are unknown. */
+  /** Open right now (cafe's local time); null when hours are unknown. */
   open_now: boolean | null;
   pin_tier: PinTier;
 }
@@ -34,7 +34,7 @@ export interface CafeCard {
   longitude: number | null;
   thumbnail_url: string | null;
   distance_meters: number | null;
-  /** Open right now (NZ time) as of when it was fetched; null when unknown. */
+  /** Open right now (cafe's local time) as of when it was fetched; null when unknown. */
   open_now: boolean | null;
   attributes: { attribute: string; votes: number }[];
 }
@@ -206,7 +206,7 @@ export async function fetchCafesInBbox(
     }))
     .filter(
       (p: any): p is MapPin =>
-        p.latitude !== null && p.longitude !== null && isNzPlace(p)
+        p.latitude !== null && p.longitude !== null && isServedPlace(p)
     );
 
   const rawList: any[] = Array.isArray(payload.list) ? payload.list : [];
@@ -223,7 +223,7 @@ export async function fetchCafesInBbox(
       cardStore.set(updated.place_id, updated);
       return updated;
     })
-    .filter((c): c is CafeCard => !!c && isNzPlace(c));
+    .filter((c): c is CafeCard => !!c && isServedPlace(c));
 
   return {
     pins,
@@ -251,7 +251,7 @@ export async function searchCafesInDb(
   const { data, error } = await request;
   if (error) throw new Error(error.message);
 
-  const cards = ((data ?? []) as any[]).map(parseCard).filter(isNzPlace);
+  const cards = ((data ?? []) as any[]).map(parseCard).filter(isServedPlace);
   // Search rows carry no attributes; don't let them overwrite a stored card
   // that has them.
   rememberCards(cards.filter((card) => !cardStore.has(card.place_id)));

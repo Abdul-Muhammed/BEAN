@@ -21,9 +21,30 @@ export interface Coords {
   longitude: number;
 }
 
-/** Where the app centres itself when it has no idea where the user is. Every
- *  screen reads this one constant rather than re-hardcoding the pair. */
 export const AUCKLAND_CBD: Coords = { latitude: -36.8485, longitude: 174.7633 };
+export const SYDNEY_CBD: Coords = { latitude: -33.8688, longitude: 151.2093 };
+
+/** Where the app centres itself when it has no idea where the user is: Sydney
+ *  for a phone set to an Australian time zone, otherwise Auckland. Needs no
+ *  permission. Every screen calls this rather than re-hardcoding a city. */
+function deviceInAustralia(): boolean {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+    return zone.startsWith('Australia/');
+  } catch {
+    // Intl without time zone support.
+    return false;
+  }
+}
+
+export function defaultCityCoords(): Coords {
+  return deviceInAustralia() ? SYDNEY_CBD : AUCKLAND_CBD;
+}
+
+/** Display name for defaultCityCoords(), e.g. "Top Cafes in Sydney". */
+export function defaultCityName(): 'Sydney' | 'Auckland' {
+  return deviceInAustralia() ? 'Sydney' : 'Auckland';
+}
 
 /** Only re-fetch (and re-persist) once the user has moved past this, so a
  *  screen focus that didn't move them costs nothing. */
@@ -51,7 +72,7 @@ interface LocationContextValue {
   /** Live GPS when granted, else the coordinates saved on the profile, else null. */
   coords: Coords | null;
   /** True when we have no coordinates at all — screens should show the
-   *  Auckland fallback (top-rated list, blurred map). */
+   *  default-city fallback (top-rated list, blurred map). */
   isFallback: boolean;
   /** False once the OS will no longer show its dialog; requestPermission()
    *  then routes to Settings instead. */

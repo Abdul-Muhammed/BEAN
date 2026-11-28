@@ -5,7 +5,10 @@ import {
   createServiceClient,
   GOOGLE_PLACES_API_KEY,
   googlePlaceToPlaceLike,
-  isNzPlace,
+  isServedPlace,
+  loadRegions,
+  regionForCoords,
+  ServiceRegion,
   jsonResponse,
   PlaceLike,
   requireUser,
@@ -99,14 +102,21 @@ function simplifyAddress(address: string): string | null {
   return deduped.slice(-3).join(', ');
 }
 
-async function geocodeAddress(address: string): Promise<{ lat: number; lng: number } | null> {
+async function geocodeAddress(
+  address: string,
+  regions: ServiceRegion[]
+): Promise<{ lat: number; lng: number } | null> {
   if (!GOOGLE_PLACES_API_KEY) {
     throw new Error('Missing GOOGLE_PLACES_API_KEY function secret');
   }
+  // Restrict to the countries of the enabled regions, e.g. country:NZ|country:AU.
+  const countries = Array.from(new Set(regions.map((r) => r.google_region.toUpperCase())))
+    .map((c) => `country:${c}`)
+    .join('|');
   const attempt = async (query: string) => {
     const res = await fetch(
       `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(query)}` +
-        `&region=nz&components=country:NZ&key=${GOOGLE_PLACES_API_KEY}`
+        `&components=${countries}&key=${GOOGLE_PLACES_API_KEY}`
     );
     return res.json();
   };
@@ -123,6 +133,11 @@ async function geocodeAddress(address: string): Promise<{ lat: number; lng: numb
     return null;
   }
   const { lat, lng } = data.results[0].geometry.location;
+  // A country match can still be outside every region (e.g. Perth).
+  if (!regionForCoords(lat, lng, regions)) {
+    console.warn(`Geocode for "${address}" is outside every service region`);
+    return null;
+  }
   return { lat, lng };
 }
 
@@ -203,12 +218,14 @@ serve(async (req) => {
   try {
     const body = parseNearbyRequest(await req.json());
     const supabase = createServiceClient();
+    const regions = await loadRegions(supabase);
+    const served = (place: Record<string, any>) => isServedPlace(place, regions);
 
     // Resolve coordinates (geocode the address server-side if needed).
     let lat = body.lat;
     let lng = body.lng;
     if ((lat === undefined || lng === undefined) && body.address) {
-      const geocoded = await geocodeAddress(body.address);
+      const geocoded = await geocodeAddress(body.address, regions);
       if (!geocoded) {
         return jsonResponse({ results: [], cache: 'geocode_failed' });
       }
@@ -237,10 +254,8 @@ serve(async (req) => {
       console.warn('Nearby cache lookup failed:', cacheError.message);
     }
     if (cached?.results) {
-      const nzResults = Array.isArray(cached.results)
-        ? cached.results.filter((place: Record<string, any>) => isNzPlace(place))
-        : [];
-      return jsonResponse({ results: nzResults, cache: 'hit' });
+      const servedResults = Array.isArray(cached.results) ? cached.results.filter(served) : [];
+      return jsonResponse({ results: servedResults, cache: 'hit' });
     }
 
     // 2. DB-first: if we already know enough cafes in this viewport, serve them
@@ -255,11 +270,9 @@ serve(async (req) => {
       console.warn('cafes_nearby RPC failed:', dbError.message);
     }
 
-    const nzDbRows = Array.isArray(dbRows)
-      ? dbRows.filter((row: Record<string, any>) => isNzPlace(row))
-      : [];
-    if (nzDbRows.length >= MIN_DB_RESULTS) {
-      const results: PlaceLike[] = nzDbRows.map((row: Record<string, any>) =>
+    const servedDbRows = Array.isArray(dbRows) ? dbRows.filter(served) : [];
+    if (servedDbRows.length >= MIN_DB_RESULTS) {
+      const results: PlaceLike[] = servedDbRows.map((row: Record<string, any>) =>
         cafeRowToPlaceLike(row)
       );
       await writeNearbyCache(supabase, {
@@ -273,20 +286,27 @@ serve(async (req) => {
       return jsonResponse({ results, cache: 'db' });
     }
 
+    // Outside every enabled region (or the region is switched off): never
+    // spend a Google call, just answer with whatever the database holds.
+    if (!regionForCoords(lat, lng, regions)) {
+      const results: PlaceLike[] = servedDbRows.map((row: Record<string, any>) =>
+        cafeRowToPlaceLike(row)
+      );
+      return jsonResponse({ results, cache: 'out_of_region' });
+    }
+
     // 3. Cache miss. Only ask Google if this tile hasn't been filled recently;
     //    otherwise the database is as complete as it is going to get and we
     //    answer with what it has.
     const tile = tileKey(lat, lng);
     if (!(await claimBackfillTile(supabase, tile))) {
-      const results: PlaceLike[] = nzDbRows.map((row: Record<string, any>) =>
+      const results: PlaceLike[] = servedDbRows.map((row: Record<string, any>) =>
         cafeRowToPlaceLike(row)
       );
       return jsonResponse({ results, cache: 'tile_recent' });
     }
 
-    const googleResults = (await fetchGoogleNearby(lat, lng, roundedRadius, pages)).filter(
-      (place) => isNzPlace(place)
-    );
+    const googleResults = (await fetchGoogleNearby(lat, lng, roundedRadius, pages)).filter(served);
 
     // One batched upsert; thumbnails download after the response is sent.
     await upsertCafesFromPlaces(supabase, googleResults, MAX_THUMBNAILS);

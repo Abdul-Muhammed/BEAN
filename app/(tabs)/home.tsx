@@ -45,7 +45,8 @@ import { getOpenStatus } from '../../lib/openStatus';
 import { getNotificationsLastSeen } from '../../lib/notifications';
 import { approximateDistanceMeters, distanceLabelFor } from '../../lib/geo';
 import {
-  AUCKLAND_CBD,
+  defaultCityCoords,
+  defaultCityName,
   LOCATION_REFRESH_THRESHOLD_METERS,
   type Coords,
   useLocation,
@@ -60,7 +61,7 @@ import {
   STAR_SVG,
 } from '@/constants/figmaIcons';
 
-// How many cafes the Auckland fallback shows when we have no location. A
+// How many cafes the default-city fallback shows when we have no location. A
 // distance-ordered list from a point the user has no relationship with is
 // meaningless, so the fallback ranks by rating and stays short.
 const FALLBACK_CAFE_COUNT = 10;
@@ -137,7 +138,7 @@ export default function HomeScreen() {
     new Map()
   );
   const [attributeRows, setAttributeRows] = useState<AttributeCafeRow[]>([]);
-  // Live open/closed (NZ time) for every cafe on screen, from the server.
+  // Live open/closed (each cafe's local time) for every cafe on screen, from the server.
   // Missing or null means the hours are unknown.
   const [openStatus, setOpenStatus] = useState<Map<string, boolean | null>>(new Map());
   const filtersSheetRef = useRef<FiltersBottomSheetHandle>(null);
@@ -146,7 +147,7 @@ export default function HomeScreen() {
   const lastFetchCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
   // Guards the address-only fallback (no coords to compare against) so it only
   // loads once.
-  // Whether the last load used the Auckland fallback. Crossing between
+  // Whether the last load used the default-city fallback. Crossing between
   // fallback and real location changes how the list is ranked, so it has to
   // refetch even when the coordinates barely moved.
   const lastFetchWasFallbackRef = useRef<boolean | null>(null);
@@ -158,8 +159,8 @@ export default function HomeScreen() {
   const loadNearbyCafes = useCallback(async (opts?: { force?: boolean; at?: Coords | null }) => {
     const here = opts?.at !== undefined ? opts.at : coords;
     // With no coordinates we still show something useful: the best-rated cafes
-    // around the Auckland CBD, which is where this app's users are.
-    const target = here ?? AUCKLAND_CBD;
+    // around the user's likely city centre (from the phone's time zone).
+    const target = here ?? defaultCityCoords();
     const usingFallback = here === null;
 
     // Skip refetching if we already loaded for somewhere close by, unless we
@@ -426,7 +427,7 @@ export default function HomeScreen() {
     if (nearMe.length > 0) {
       list.push({
         id: 'near-me',
-        title: isFallback ? 'Top Cafes in Auckland' : 'Near Me',
+        title: isFallback ? `Top Cafes in ${defaultCityName()}` : 'Near Me',
         cafes: nearMe,
       });
     }

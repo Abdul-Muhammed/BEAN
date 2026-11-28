@@ -17,7 +17,7 @@ import { SvgXml } from 'react-native-svg';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   convertPlaceToCafe,
-  isNzCafe,
+  isServedCafe,
   DEFAULT_CAFE_IMAGE,
 } from '../services/googlePlaces';
 import { useReviews } from '../context/ReviewContext';
@@ -136,7 +136,7 @@ export default function SearchCafesScreen() {
     () =>
       results.length > 0
         ? results.map(cardToCafe)
-        : googleResults.map((place) => convertPlaceToCafe(place)).filter(isNzCafe),
+        : googleResults.map((place) => convertPlaceToCafe(place)).filter(isServedCafe),
     [results, googleResults]
   );
 
@@ -147,10 +147,10 @@ export default function SearchCafesScreen() {
         const stored = await AsyncStorage.getItem(RECENT_SEARCHES_KEY);
         if (stored) {
           const parsed: RecentSearch[] = JSON.parse(stored);
-          const nzOnly = parsed.filter(isNzCafe).slice(0, MAX_RECENT_SEARCHES);
-          setRecentSearches(nzOnly);
-          if (nzOnly.length !== parsed.length) {
-            await AsyncStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(nzOnly));
+          const servedOnly = parsed.filter(isServedCafe).slice(0, MAX_RECENT_SEARCHES);
+          setRecentSearches(servedOnly);
+          if (servedOnly.length !== parsed.length) {
+            await AsyncStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(servedOnly));
           }
         }
       } catch (err) {
@@ -173,7 +173,7 @@ export default function SearchCafesScreen() {
 
   const addToRecent = useCallback(
     (cafe: RecentSearch) => {
-      if (!isNzCafe(cafe)) return;
+      if (!isServedCafe(cafe)) return;
       const entry: RecentSearch = {
         id: cafe.id,
         name: cafe.name,

@@ -34,7 +34,7 @@ const CARD_MIN_TOP = 16;
 
 /**
  * Covers the map when we have no location. The map underneath still renders
- * (centred on Auckland) so there is visibly something to unlock, but it is
+ * (centred on the default city) so there is visibly something to unlock, but it is
  * inert — the cafes list in the sheet below stays fully usable.
  *
  * Android note: blurring a native map surface is unreliable there even with

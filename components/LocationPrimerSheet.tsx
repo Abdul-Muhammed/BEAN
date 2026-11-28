@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { MapPin } from 'lucide-react-native';
 import { colors, fonts } from '@/constants/theme';
+import { defaultCityName } from '../hooks/useLocation';
 
 interface LocationPrimerSheetProps {
   visible: boolean;
@@ -51,7 +52,7 @@ export default function LocationPrimerSheet({
           <Text style={styles.title}>See cafes near you</Text>
           <Text style={styles.message}>
             BEAN uses your location to show what&apos;s close by and put you on the
-            map. Without it we&apos;ll just show the top cafes in Auckland.
+            map. Without it we&apos;ll just show the top cafes in {defaultCityName()}.
           </Text>
 
           <TouchableOpacity
