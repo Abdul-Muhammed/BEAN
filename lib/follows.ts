@@ -272,6 +272,8 @@ export async function getUserReviews(userId: string): Promise<UserReview[]> {
 export interface ReviewWithAuthor {
   review: UserReview;
   author: PublicUser | null;
+  /** reviews.user_id, present even when the author's profile is missing. */
+  authorId: string;
 }
 
 /** Fetch one review by id, regardless of who wrote it. Returns null when the
@@ -312,7 +314,7 @@ export async function getReviewById(reviewId: string): Promise<ReviewWithAuthor 
     .maybeSingle();
   if (profile) author = profile as PublicUser;
 
-  return { review, author };
+  return { review, author, authorId: row.user_id };
 }
 
 export interface PublicCafeCounts {

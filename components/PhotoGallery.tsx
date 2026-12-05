@@ -24,6 +24,15 @@ const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 export default function PhotoGallery({ photos, visible, initialIndex = 0, onClose }: PhotoGalleryProps) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
 
+  // Re-open on the requested photo; the gallery stays mounted between opens.
+  // (Adjusting state during render, keyed on the opening.)
+  const [openedAt, setOpenedAt] = useState<number | null>(visible ? initialIndex : null);
+  const openKey = visible ? initialIndex : null;
+  if (openKey !== openedAt) {
+    setOpenedAt(openKey);
+    if (openKey !== null) setCurrentIndex(openKey);
+  }
+
   if (!photos || photos.length === 0) {
     return null;
   }
@@ -54,12 +63,14 @@ export default function PhotoGallery({ photos, visible, initialIndex = 0, onClos
           <X size={24} color="#FFFFFF" />
         </TouchableOpacity>
 
-        {/* Photo counter */}
-        <View style={styles.counterContainer}>
-          <Text style={styles.counterText}>
-            {currentIndex + 1} / {photos.length}
-          </Text>
-        </View>
+        {/* Photo counter (pointless for a single photo) */}
+        {photos.length > 1 && (
+          <View style={styles.counterContainer}>
+            <Text style={styles.counterText}>
+              {currentIndex + 1} / {photos.length}
+            </Text>
+          </View>
+        )}
 
         {/* Image container */}
         <ScrollView

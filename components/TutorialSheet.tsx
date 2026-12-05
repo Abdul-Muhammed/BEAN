@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
+  Dimensions,
   Image,
   Modal,
   Platform,
@@ -8,11 +9,13 @@ import {
   View,
   type ImageSourcePropType,
 } from 'react-native';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -65,7 +68,12 @@ const STEPS: TutorialStep[] = [
 const HAND_ICON = require('@/assets/images/tutorial/hand.webp');
 
 const SHEET_SLIDE_MS = 280;
-const CONTENT_FADE_MS = 140;
+const STEP_SLIDE_MS = 220;
+// How far, or how fast, a swipe has to go to change step.
+const SWIPE_DISTANCE = 60;
+const SWIPE_VELOCITY = 500;
+// Dragging past the first or last step only moves the content this much.
+const EDGE_RESISTANCE = 0.25;
 const SEGMENT_MS = 220;
 // Figma leaves 38pt under the buttons on a frame whose home indicator inset
 // is 34pt.
@@ -91,9 +99,11 @@ function ProgressSegment({ active }: { active: boolean }) {
 /**
  * One-time walkthrough shown over Home right after onboarding.
  *
- * Buttons only: there's no swipe, drag-to-dismiss or backdrop tap, and Android
- * back is swallowed, so Skip Tutorial and Start Exploring Bean are the only
- * ways out. The Modal stays mounted through the exit animation and onClosed
+ * Steps change with Next or a horizontal swipe (left for next, right for
+ * back); the content follows the finger and slides between steps. Swiping
+ * can't finish the tutorial: on the last step it just rubber-bands. There's no
+ * drag-to-dismiss or backdrop tap, and Android back is swallowed, so Skip
+ * Tutorial and Start Exploring Bean are the only ways out. The Modal stays mounted through the exit animation and onClosed
  * waits for it to be gone, so the location primer (also a Modal) never tries
  * to present on top of a dismissing one.
  */
@@ -103,12 +113,23 @@ export default function TutorialSheet({ visible, onClosed }: TutorialSheetProps)
   // parent hears about it.
   const [hidden, setHidden] = useState(false);
   const open = visible && !hidden;
-  const [stepIndex, setStepIndex] = useState(0);
+  // `from` is the side the step enters from (1 = right, -1 = left, 0 = no
+  // animation); the slide-in runs after React has rendered the new step, so
+  // the old one never flashes on that side.
+  const [stepState, setStepState] = useState<{ index: number; from: 0 | 1 | -1 }>({
+    index: 0,
+    from: 0,
+  });
+  const stepIndex = stepState.index;
   const [sheetHeight, setSheetHeight] = useState(0);
 
   const backdrop = useSharedValue(0);
   const slide = useSharedValue(0);
-  const contentOpacity = useSharedValue(1);
+  // Horizontal offset of the step content: follows the finger during a swipe
+  // and animates steps out and in.
+  const offsetX = useSharedValue(0);
+  // True while a step change is animating, so swipes and Next can't overlap.
+  const transitioning = useSharedValue(false);
 
   // Slide in once the sheet has been measured, so it starts fully off screen.
   useEffect(() => {
@@ -123,7 +144,10 @@ export default function TutorialSheet({ visible, onClosed }: TutorialSheetProps)
   const sheetStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: (1 - slide.value) * sheetHeight }],
   }));
-  const contentStyle = useAnimatedStyle(() => ({ opacity: contentOpacity.value }));
+  const contentStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: offsetX.value }],
+    opacity: 1 - Math.min(Math.abs(offsetX.value) / SCREEN_WIDTH, 1) * 0.6,
+  }));
 
   const handleHidden = () => {
     setHidden(true);
@@ -141,20 +165,72 @@ export default function TutorialSheet({ visible, onClosed }: TutorialSheetProps)
     );
   };
 
-  const showStep = (next: number) => {
-    setStepIndex(next);
-    contentOpacity.set(withTiming(1, { duration: CONTENT_FADE_MS }));
-  };
+  const showStep = (next: number, from: 1 | -1) => setStepState({ index: next, from });
+
+  // Slide the new step in once it has rendered.
+  useLayoutEffect(() => {
+    const { from } = stepState;
+    if (from === 0) return;
+    offsetX.set(from * SCREEN_WIDTH);
+    offsetX.set(
+      withTiming(0, { duration: STEP_SLIDE_MS, easing: Easing.out(Easing.cubic) }, () => {
+        transitioning.set(false);
+      })
+    );
+  }, [stepState, offsetX, transitioning]);
+
+  const lastIndex = STEPS.length - 1;
 
   const handleNext = () => {
+    if (transitioning.get() || stepIndex >= lastIndex) return;
     triggerSaveHaptic();
+    transitioning.set(true);
     const next = stepIndex + 1;
-    contentOpacity.set(
-      withTiming(0, { duration: CONTENT_FADE_MS }, (finished) => {
-        if (finished) runOnJS(showStep)(next);
+    offsetX.set(
+      withTiming(-SCREEN_WIDTH, { duration: STEP_SLIDE_MS, easing: Easing.in(Easing.cubic) }, () => {
+        runOnJS(showStep)(next, 1);
       })
     );
   };
+
+  const swipe = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-15, 15])
+        .failOffsetY([-12, 12])
+        .onUpdate((e) => {
+          if (transitioning.get()) return;
+          const atEdge =
+            (stepIndex === 0 && e.translationX > 0) ||
+            (stepIndex === lastIndex && e.translationX < 0);
+          offsetX.set(atEdge ? e.translationX * EDGE_RESISTANCE : e.translationX);
+        })
+        .onEnd((e) => {
+          if (transitioning.get()) return;
+          const swipedLeft = e.translationX < -SWIPE_DISTANCE || e.velocityX < -SWIPE_VELOCITY;
+          const swipedRight = e.translationX > SWIPE_DISTANCE || e.velocityX > SWIPE_VELOCITY;
+          if (swipedLeft && stepIndex < lastIndex) {
+            transitioning.set(true);
+            runOnJS(triggerSaveHaptic)();
+            offsetX.set(
+              withTiming(-SCREEN_WIDTH, { duration: STEP_SLIDE_MS }, () => {
+                runOnJS(showStep)(stepIndex + 1, 1);
+              })
+            );
+          } else if (swipedRight && stepIndex > 0) {
+            transitioning.set(true);
+            runOnJS(triggerSaveHaptic)();
+            offsetX.set(
+              withTiming(SCREEN_WIDTH, { duration: STEP_SLIDE_MS }, () => {
+                runOnJS(showStep)(stepIndex - 1, -1);
+              })
+            );
+          } else {
+            offsetX.set(withSpring(0, { damping: 20, stiffness: 220 }));
+          }
+        }),
+    [stepIndex, lastIndex, offsetX, transitioning]
+  );
 
   const step = STEPS[stepIndex];
   const isLastStep = stepIndex === STEPS.length - 1;
@@ -168,64 +244,74 @@ export default function TutorialSheet({ visible, onClosed }: TutorialSheetProps)
       onRequestClose={() => {}}
       onDismiss={onClosed}
     >
-      <Animated.View style={[styles.backdrop, backdropStyle]} />
-      <View style={styles.container} pointerEvents="box-none">
-        <Animated.View
-          style={[styles.sheet, sheetStyle, sheetHeight === 0 && styles.unmeasured]}
-          onLayout={(e) => setSheetHeight(e.nativeEvent.layout.height)}
-        >
-          <View style={styles.grabber} />
+      {/* Gestures inside an RN Modal need their own root view (Android). */}
+      <GestureHandlerRootView style={styles.root}>
+        <Animated.View style={[styles.backdrop, backdropStyle]} />
+        <View style={styles.container} pointerEvents="box-none">
+          <Animated.View
+            style={[styles.sheet, sheetStyle, sheetHeight === 0 && styles.unmeasured]}
+            onLayout={(e) => setSheetHeight(e.nativeEvent.layout.height)}
+          >
+            <View style={styles.grabber} />
 
-          <View style={styles.header}>
-            <Text style={styles.welcome}>Welcome To</Text>
-            <View style={styles.wordmark}>
-              <SvgXml xml={TUTORIAL_LOGO_SVG} width={11.5117} height={15.999} />
-              <SvgXml xml={TUTORIAL_EAN_SVG} width={42.3844} height={15.9999} />
+            <View style={styles.header}>
+              <Text style={styles.welcome}>Welcome To</Text>
+              <View style={styles.wordmark}>
+                <SvgXml xml={TUTORIAL_LOGO_SVG} width={11.5117} height={15.999} />
+                <SvgXml xml={TUTORIAL_EAN_SVG} width={42.3844} height={15.9999} />
+              </View>
             </View>
-          </View>
 
-          <Animated.View style={[styles.stepContent, contentStyle]}>
-            <View style={styles.illustration}>
-              <Image
-                source={step.illustration}
-                style={StyleSheet.absoluteFill}
-                resizeMode="contain"
-              />
+            <GestureDetector gesture={swipe}>
+              <Animated.View style={[styles.stepContent, contentStyle]}>
+                <View style={styles.illustration}>
+                  <Image
+                    source={step.illustration}
+                    style={StyleSheet.absoluteFill}
+                    resizeMode="contain"
+                  />
+                </View>
+                <View style={styles.copy}>
+                  <Text style={styles.title}>{step.title}</Text>
+                  <Text style={styles.body}>{step.body}</Text>
+                </View>
+              </Animated.View>
+            </GestureDetector>
+
+            <View style={styles.progress}>
+              {STEPS.map((s, i) => (
+                <ProgressSegment key={s.title} active={i === stepIndex} />
+              ))}
             </View>
-            <View style={styles.copy}>
-              <Text style={styles.title}>{step.title}</Text>
-              <Text style={styles.body}>{step.body}</Text>
+
+            <View style={[styles.actions, { paddingBottom: Math.max(insets.bottom, 16) + BOTTOM_EXTRA }]}>
+              {isLastStep ? (
+                <Button
+                  label="Start Exploring Bean"
+                  onPress={close}
+                  trailing={<Image source={HAND_ICON} style={styles.handIcon} />}
+                  style={styles.primaryButton}
+                />
+              ) : (
+                <>
+                  <Button label="Skip Tutorial" variant="secondary" onPress={close} />
+                  <Button label="Next" onPress={handleNext} style={styles.primaryButton} />
+                </>
+              )}
             </View>
           </Animated.View>
-
-          <View style={styles.progress}>
-            {STEPS.map((s, i) => (
-              <ProgressSegment key={s.title} active={i === stepIndex} />
-            ))}
-          </View>
-
-          <View style={[styles.actions, { paddingBottom: Math.max(insets.bottom, 16) + BOTTOM_EXTRA }]}>
-            {isLastStep ? (
-              <Button
-                label="Start Exploring Bean"
-                onPress={close}
-                trailing={<Image source={HAND_ICON} style={styles.handIcon} />}
-                style={styles.primaryButton}
-              />
-            ) : (
-              <>
-                <Button label="Skip Tutorial" variant="secondary" onPress={close} />
-                <Button label="Next" onPress={handleNext} style={styles.primaryButton} />
-              </>
-            )}
-          </View>
-        </Animated.View>
-      </View>
+        </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 }
 
+const SCREEN_WIDTH = Dimensions.get('window').width;
+
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   backdrop: {
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0,0,0,0.2)',
