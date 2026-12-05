@@ -47,11 +47,13 @@ export default function AboutScreen() {
             subtitle="Rules for using Bean"
             onPress={() => open(EXTERNAL_LINKS.termsOfService)}
           />
-          <ExternalLinkRow
-            title="Rate on App Store"
-            subtitle="Enjoying the app? Leave a review"
-            onPress={() => open(EXTERNAL_LINKS.appStoreReview)}
-          />
+          {EXTERNAL_LINKS.appStoreReview && (
+            <ExternalLinkRow
+              title="Rate on App Store"
+              subtitle="Enjoying the app? Leave a review"
+              onPress={() => open(EXTERNAL_LINKS.appStoreReview!)}
+            />
+          )}
         </SettingsSection>
       </ScrollView>
 
@@ -62,11 +64,13 @@ export default function AboutScreen() {
             label="Instagram"
             onPress={() => open(EXTERNAL_LINKS.instagram)}
           />
-          <FooterActionButton
-            icon={<Bookmark size={20} color={colors.primary} />}
-            label="Submit Feedback"
-            onPress={() => open(EXTERNAL_LINKS.feedback)}
-          />
+          {EXTERNAL_LINKS.feedback && (
+            <FooterActionButton
+              icon={<Bookmark size={20} color={colors.primary} />}
+              label="Submit Feedback"
+              onPress={() => open(EXTERNAL_LINKS.feedback!)}
+            />
+          )}
           <FooterActionButton
             icon={<Heart size={20} color={colors.primary} />}
             label="TikTok"

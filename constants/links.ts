@@ -1,19 +1,28 @@
 // Central place for all outbound links surfaced in the About screen and
-// elsewhere. These are PLACEHOLDER URLs — swap them for the real destinations
-// when they exist. Keeping them in one file means we never hardcode a URL inside
-// a component.
+// elsewhere. Keeping them in one file means we never hardcode a URL inside a
+// component. A link set to `null` doesn't exist yet and its row is hidden, so
+// testers and App Review never hit a dead page.
 
 import Constants from 'expo-constants';
 
-export const EXTERNAL_LINKS = {
-  privacyPolicy: 'https://example.com/bean/privacy',
-  termsOfService: 'https://example.com/bean/terms',
-  // App Store review deep link — replace <APP_ID> with the real id once published.
-  appStoreReview: 'https://apps.apple.com/app/id000000000?action=write-review',
+export const EXTERNAL_LINKS: {
+  privacyPolicy: string;
+  termsOfService: string;
+  appStoreReview: string | null;
+  instagram: string;
+  tiktok: string;
+  feedback: string | null;
+} = {
+  privacyPolicy: 'https://significant-workshops-973927.framer.app/privacy',
+  termsOfService: 'https://significant-workshops-973927.framer.app/terms',
+  // App Store review deep link, e.g.
+  // 'https://apps.apple.com/app/id<APP_ID>?action=write-review'. Set it once
+  // Bean is live on the App Store.
+  appStoreReview: null,
   instagram: 'https://www.instagram.com/getbean.app',
   tiktok: 'https://tiktok.com/@bean.app',
-  feedback: 'https://example.com/bean/feedback',
-} as const;
+  feedback: null,
+};
 
 
 // Store listings used as the fallback when a shared review link is opened on a
