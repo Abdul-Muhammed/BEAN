@@ -25,6 +25,7 @@ import ShareTargetTile from '../../components/share/ShareTargetTile';
 import TemplateToggle from '../../components/share/TemplateToggle';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import BeanLogo from '../../components/BeanLogo';
+import { useAuth } from '../../context/AuthContext';
 import { useReviews } from '../../context/ReviewContext';
 import { useToast } from '../../context/ToastContext';
 import { getReviewById } from '../../lib/follows';
@@ -79,6 +80,7 @@ export default function ShareReviewScreen() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
   const { userReviews } = useReviews();
+  const { user } = useAuth();
   const { showToast } = useToast();
 
   const reviewId = Array.isArray(id) ? id[0] : id;
@@ -90,13 +92,16 @@ export default function ShareReviewScreen() {
   const [fetchedReview, setFetchedReview] = useState<UserReview | null>(null);
   const review = localReview ?? fetchedReview;
 
-  // A review reached through a shared link isn't in the local cache.
+  // Your own review may not be in the local cache yet (cold start). Someone
+  // else's review is never loaded: only the author can share a review.
   useEffect(() => {
-    if (localReview || !reviewId) return;
+    if (localReview || !reviewId || !user) return;
     let cancelled = false;
     getReviewById(reviewId)
       .then((result) => {
-        if (!cancelled && result) setFetchedReview(result.review);
+        if (!cancelled && result && result.authorId === user.id) {
+          setFetchedReview(result.review);
+        }
       })
       .catch(() => {
         /* Falls through to the not-found state below. */
@@ -104,7 +109,7 @@ export default function ShareReviewScreen() {
     return () => {
       cancelled = true;
     };
-  }, [localReview, reviewId]);
+  }, [localReview, reviewId, user]);
 
   const [variant, setVariant] = useState<StoryCardVariant>('filled');
   // The template the screen opened on, once the remembered choice has been read.

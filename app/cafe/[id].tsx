@@ -31,6 +31,8 @@ import { useUserProfile } from '../../hooks/useUserProfile';
 import { getCafeCategories, type CafeCategory } from '../../lib/cafeCategories';
 import { getAttributesForCafes, type CafeAttribute } from '../../lib/cafeAttributes';
 import { enrichCafeWithDetails } from '../../services/googlePlaces';
+import { fetchCafesByIds } from '../../lib/topCafes';
+import type { Cafe } from '../../data/mockData';
 import { colors, radius, spacing, type } from '@/constants/theme';
 import {
   ARROW_LEFT_HERO_SVG,
@@ -62,6 +64,46 @@ function hasRealPhotos(photos: string[] | undefined | null): boolean {
   return Array.isArray(photos) && photos.some((p) => !isPlaceholderImage(p));
 }
 
+/**
+ * Builds a cafe the viewer has no local copy of (someone else's Top Cafes or
+ * review, or a hand-picked Top Cafe after a cold start) from Place Details,
+ * falling back to the public.cafes summary. Null when neither knows it.
+ */
+async function fetchRemoteCafe(placeId: string): Promise<{ cafe: Cafe; enriched: boolean } | null> {
+  const [details, summaries] = await Promise.all([
+    enrichCafeWithDetails(placeId).catch(() => null),
+    fetchCafesByIds([placeId]).catch(() => new Map()),
+  ]);
+  const summary = summaries.get(placeId);
+  if (!details && !summary) return null;
+
+  const detailPhotos: string[] = Array.isArray(details?.photos)
+    ? details.photos.filter((p: string) => !isPlaceholderImage(p))
+    : [];
+  const photos =
+    detailPhotos.length > 0 ? detailPhotos : summary?.cafeImage ? [summary.cafeImage] : [];
+  const image = photos[0] || DEFAULT_CAFE_IMAGE;
+
+  return {
+    enriched: !!details,
+    cafe: {
+      id: placeId,
+      place_id: placeId,
+      name: details?.name || summary?.cafeName || 'Cafe',
+      location: details?.location || '',
+      rating: details?.rating ?? 0,
+      image,
+      description: details?.description || '',
+      reviews: [],
+      phone: details?.phone,
+      hours: details?.hours,
+      photos: photos.length > 0 ? photos : [image],
+      latitude: details?.latitude,
+      longitude: details?.longitude,
+    },
+  };
+}
+
 const FOOTER_PADDING = spacing.md;
 const TOAST_GAP = 8;
 
@@ -76,6 +118,7 @@ export default function CafeDetailScreen() {
     isBookmarked,
     addCafe,
     getCafeById,
+    userReviews,
   } = useReviews();
   const { profile } = useUserProfile();
   const [isLoading, setIsLoading] = useState(true);
@@ -85,6 +128,8 @@ export default function CafeDetailScreen() {
   // What people actually reported about this cafe, most-agreed first.
   const [attributes, setAttributes] = useState<CafeAttribute[]>([]);
   const enrichedPlaceIds = useRef<Set<string>>(new Set());
+  // The cafe id last looked up on the server because nothing local had it.
+  const remoteLookupId = useRef<string | null>(null);
   const cafeId = Array.isArray(id) ? id[0] : id;
 
   // Resolve live cafes first, then Supabase-backed saved/diary snapshots after a cold start.
@@ -158,14 +203,53 @@ export default function CafeDetailScreen() {
       return;
     }
 
-    // If not found, wait a bit (cafe might be getting added to context)
-    // This handles the case where addCafe() was called but context hasn't updated yet
-    const timer = setTimeout(() => {
+    // Nothing local has this cafe (it came from another user's profile or
+    // review, or local data is still cold), so fetch it once. Adding it to
+    // context makes getCafeById find it and re-runs this effect. Not
+    // cancelled on re-run: `cafes` changes often and the result is still
+    // wanted.
+    if (!cafeId) {
       setIsLoading(false);
-    }, 1000);
-
-    return () => clearTimeout(timer);
+      return;
+    }
+    if (remoteLookupId.current === cafeId) return;
+    remoteLookupId.current = cafeId;
+    setIsLoading(true);
+    fetchRemoteCafe(cafeId)
+      .then((remote) => {
+        if (!remote) {
+          setIsLoading(false);
+          return;
+        }
+        if (remote.enriched && hasRealPhotos(remote.cafe.photos)) {
+          enrichedPlaceIds.current.add(cafeId);
+        }
+        addCafe(remote.cafe);
+      })
+      .catch((error) => {
+        console.error('Error loading cafe:', error);
+        setIsLoading(false);
+      });
   }, [cafe, cafeId, cafes, addCafe]);
+
+  // The viewer's own review photos for this cafe, newest review first. They
+  // lead the header carousel for this viewer only; everyone else sees the
+  // Google photos.
+  const myPhotos = useMemo(() => {
+    if (!cafeId) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const review of userReviews) {
+      if (review.cafeId !== cafeId && review.cafePlaceId !== cafeId) continue;
+      for (const photo of review.photos ?? []) {
+        if (photo && !seen.has(photo)) {
+          seen.add(photo);
+          out.push(photo);
+        }
+      }
+    }
+    return out;
+  }, [userReviews, cafeId]);
 
   // Amenity chips carry the icon their category was defined with, so the
   // taxonomy stays editable in Supabase rather than hardcoded here.
@@ -239,10 +323,12 @@ export default function CafeDetailScreen() {
   }
 
   const realPhotos = (cafe.photos || []).filter((p) => !isPlaceholderImage(p));
-  const photoCount = realPhotos.length;
-  // Photos shown in the swipeable header carousel. Fall back to the single
-  // cafe image when no real gallery photos have loaded yet.
-  const headerPhotos = realPhotos.length > 0 ? realPhotos : [cafe.image];
+  // Photos shown in the swipeable header carousel: the viewer's own uploads
+  // first, then the cafe's photos. Fall back to the single cafe image when
+  // there are none yet.
+  const galleryPhotos = [...myPhotos, ...realPhotos.filter((p) => !myPhotos.includes(p))];
+  const headerPhotos = galleryPhotos.length > 0 ? galleryPhotos : [cafe.image];
+  const photoCount = galleryPhotos.length;
   const safeHeaderIndex = Math.min(headerPhotoIndex, headerPhotos.length - 1);
   const isFav = isFavorited(cafe.id);
   const isSaved = isBookmarked(cafe.id);
@@ -289,7 +375,7 @@ export default function CafeDetailScreen() {
                 key={photo + '-' + index}
                 activeOpacity={0.9}
                 onPress={() => {
-                  if (realPhotos.length > 0) setShowPhotoGallery(true);
+                  if (galleryPhotos.length > 0) setShowPhotoGallery(true);
                 }}
               >
                 <Image source={{ uri: photo }} style={styles.heroImage} resizeMode="cover" />
@@ -466,9 +552,9 @@ export default function CafeDetailScreen() {
         />
       </View>
 
-      {realPhotos.length > 0 && (
+      {galleryPhotos.length > 0 && (
         <PhotoGallery
-          photos={realPhotos}
+          photos={galleryPhotos}
           visible={showPhotoGallery}
           initialIndex={safeHeaderIndex}
           onClose={() => setShowPhotoGallery(false)}

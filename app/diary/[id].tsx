@@ -380,12 +380,15 @@ export default function DiaryEntryScreen() {
         </View>
       </ScrollView>
 
-      <View style={styles.footer}>
-        <Button
-          label="Share Review"
-          onPress={() => router.push(`/share-review/${review.id}` as any)}
-        />
-      </View>
+      {/* Only the author can share a review. */}
+      {isOwner && (
+        <View style={styles.footer}>
+          <Button
+            label="Share Review"
+            onPress={() => router.push(`/share-review/${review.id}` as any)}
+          />
+        </View>
+      )}
 
       <ConfirmationModal
         visible={confirmDeleteVisible}

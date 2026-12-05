@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Text, StyleSheet, Image, TouchableOpacity } from 'react-native';
 import { SvgXml } from 'react-native-svg';
 import { PENCIL_SVG } from '@/constants/figmaIcons';
+import PhotoGallery from '@/components/PhotoGallery';
 import { colors, radius, softShadow, spacing, type } from '@/constants/theme';
 
 interface ProfileHeroProps {
@@ -60,11 +61,20 @@ export default function ProfileHero({
   onPressFollowers,
   showEditButton = true,
 }: ProfileHeroProps) {
+  const [avatarOpen, setAvatarOpen] = useState(false);
+
   return (
     <View style={styles.container}>
       <View style={styles.avatarWrap}>
         {profileImageUrl ? (
-          <Image source={{ uri: profileImageUrl }} style={styles.avatar} />
+          <TouchableOpacity
+            onPress={() => setAvatarOpen(true)}
+            activeOpacity={0.85}
+            accessibilityRole="imagebutton"
+            accessibilityLabel="View profile picture"
+          >
+            <Image source={{ uri: profileImageUrl }} style={styles.avatar} />
+          </TouchableOpacity>
         ) : (
           <View style={[styles.avatar, styles.avatarPlaceholder]}>
             <Text style={styles.avatarInitial}>
@@ -85,6 +95,14 @@ export default function ProfileHero({
           </TouchableOpacity>
         )}
       </View>
+
+      {profileImageUrl ? (
+        <PhotoGallery
+          photos={[profileImageUrl]}
+          visible={avatarOpen}
+          onClose={() => setAvatarOpen(false)}
+        />
+      ) : null}
 
       <View style={styles.identity}>
         <Text style={styles.username}>{username}</Text>
